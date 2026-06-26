@@ -190,6 +190,13 @@ def _sanitize_env_file_if_needed(path: Path) -> None:
         sanitized = _sanitize_env_lines(stripped)
         if sanitized != original:
             import tempfile
+            # Preserve the original file's permission bits.  mkstemp creates the
+            # replacement 0600 and os.replace swaps the inode, so without this a
+            # 0640 secrets file (e.g. a NixOS-seeded .env shared with an operator
+            # via the file's group) silently drops to 0600 on the first sanitize,
+            # breaking group reads for the host-side `hermes` CLI.  Apply the mode
+            # to the temp file before the swap so the replacement stays atomic.
+            orig_mode = os.stat(path).st_mode & 0o777
             fd, tmp = tempfile.mkstemp(
                 dir=str(path.parent), suffix=".tmp", prefix=".env_"
             )
@@ -198,6 +205,7 @@ def _sanitize_env_file_if_needed(path: Path) -> None:
                     f.writelines(sanitized)
                     f.flush()
                     os.fsync(f.fileno())
+                os.chmod(tmp, orig_mode)
                 atomic_replace(tmp, path)
             except BaseException:
                 try:
