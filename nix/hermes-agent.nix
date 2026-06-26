@@ -17,6 +17,7 @@
   openssh,
   ffmpeg,
   tirith,
+  uv,
 
   # linux-only deps
   wl-clipboard,
@@ -89,6 +90,7 @@ let
     openssh
     ffmpeg
     tirith
+    uv
   ]
   ++ lib.optionals stdenv.isLinux [
     wl-clipboard
