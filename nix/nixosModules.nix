@@ -178,6 +178,27 @@
         export PATH="$TARGET_HOME/.venv/bin:$PATH"
       fi
 
+      # Dashboard sidecar — mirror the official image's s6 `dashboard/run`
+      # service: supervise `hermes dashboard` as the unprivileged hermes user
+      # alongside the gateway. Gated on HERMES_DASHBOARD so non-dashboard
+      # deployments keep a single-process container. Launched in the background
+      # before the gateway exec; the loop relaunches it if it exits. The gateway
+      # becomes PID 1 (exec below), so the container — and this sidecar with it —
+      # stops when the gateway stops. Runs as $HERMES_UID, so it touches
+      # $HERMES_HOME/.env as the same user as the gateway (no cross-user races).
+      if [ "''${HERMES_DASHBOARD:-0}" = "1" ] && command -v setpriv >/dev/null 2>&1; then
+        (
+          while true; do
+            setpriv --reuid="$HERMES_UID" --regid="$HERMES_GID" --init-groups \
+              ${containerDataDir}/current-package/bin/hermes dashboard \
+              --skip-build --no-open \
+              --host "''${HERMES_DASHBOARD_HOST:-127.0.0.1}" \
+              --port "''${HERMES_DASHBOARD_PORT:-9119}" || true
+            sleep 5
+          done
+        ) &
+      fi
+
       if command -v setpriv >/dev/null 2>&1; then
         exec setpriv --reuid="$HERMES_UID" --regid="$HERMES_GID" --init-groups "$@"
       elif command -v su >/dev/null 2>&1; then
@@ -192,10 +213,11 @@
     # Package and entrypoint use stable symlinks (current-package, current-entrypoint)
     # so they can update without recreation. Env vars go through $HERMES_HOME/.env.
     containerIdentity = builtins.hashString "sha256" (builtins.toJSON {
-      schema = 4; # bump when identity inputs change (4: Node 18→22 via NodeSource)
+      schema = 5; # bump when identity inputs change (5: dashboard sidecar)
       image = cfg.container.image;
       extraVolumes = cfg.container.extraVolumes;
       extraOptions = cfg.container.extraOptions;
+      dashboard = cfg.container.dashboard;
     });
 
     identityFile = "${cfg.stateDir}/.container-identity";
@@ -599,6 +621,31 @@
           '';
           example = [ "sidbin" ];
         };
+
+        dashboard = {
+          enable = mkEnableOption ''
+            the web dashboard as a supervised sidecar inside the container —
+            runs `hermes dashboard` as the unprivileged hermes user alongside
+            the gateway, mirroring the official image's s6 `dashboard/run`
+            service. Container mode only
+          '';
+
+          host = mkOption {
+            type = types.str;
+            default = "127.0.0.1";
+            description = ''
+              Address the in-container dashboard binds. With the container's
+              --network=host this lands on the host interface of the same name,
+              so keep it loopback and front it with a reverse proxy for TLS/auth.
+            '';
+          };
+
+          port = mkOption {
+            type = types.port;
+            default = 9119;
+            description = "Port the in-container dashboard binds (upstream default 9119).";
+          };
+        };
       };
     };
 
@@ -981,6 +1028,8 @@
                 --env HERMES_MANAGED=true \
                 --env HOME=${containerHomeDir} \
                 --env MESSAGING_CWD=${containerWorkDir} \
+                ${lib.optionalString cfg.container.dashboard.enable
+                  "--env HERMES_DASHBOARD=1 --env HERMES_DASHBOARD_HOST=${cfg.container.dashboard.host} --env HERMES_DASHBOARD_PORT=${toString cfg.container.dashboard.port}"} \
                 ${lib.concatStringsSep " " cfg.container.extraOptions} \
                 ${cfg.container.image} \
                 ${containerDataDir}/current-package/bin/hermes gateway run --replace ${lib.concatStringsSep " " cfg.extraArgs}
